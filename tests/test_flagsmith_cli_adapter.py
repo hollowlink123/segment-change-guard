@@ -24,6 +24,8 @@ from rule_backup import create_verified_json_backup
 
 
 SEGMENT_IDENTIFIER = "scg-demo-trial-users"
+ORGANISATION_ID = "org-123"
+PROJECT_ID = "project-456"
 
 
 def make_rule(property_name="plan", value="trial", nested_rules=None, schema=None):
@@ -33,10 +35,13 @@ def make_rule(property_name="plan", value="trial", nested_rules=None, schema=Non
             {"property": property_name, "operator": "EQUAL", "value": value}
         ],
     }
+
     if nested_rules is not None:
         rule["rules"] = nested_rules
+
     if schema is not None:
         rule["$schema"] = schema
+
     return rule
 
 
@@ -44,7 +49,7 @@ def make_response(rule):
     return json.dumps(
         {
             "id": 12,
-            "name": "scg-demo-trial-users",
+            "name": SEGMENT_IDENTIFIER,
             "rules": rule,
         }
     )
@@ -59,7 +64,7 @@ class ParseSegmentResponseTests(unittest.TestCase):
 
         self.assertEqual(
             parsed.metadata,
-            {"id": 12, "name": "scg-demo-trial-users"},
+            {"id": 12, "name": SEGMENT_IDENTIFIER},
         )
         self.assertEqual(parsed.rules, root)
         self.assertEqual(parsed.rules["$schema"], "root-schema")
@@ -82,7 +87,7 @@ class ParseSegmentResponseTests(unittest.TestCase):
         with self.assertRaisesRegex(
             FlagsmithCliAdapterError, "missing the rules property"
         ):
-            parse_segment_response('{"id": 12, "name": "scg-demo-trial-users"}')
+            parse_segment_response(json.dumps({"id": 12, "name": SEGMENT_IDENTIFIER}))
 
     def test_non_object_rules_property_is_rejected(self):
         for malformed in ([], "not an object", None):
@@ -90,7 +95,14 @@ class ParseSegmentResponseTests(unittest.TestCase):
                 with self.assertRaisesRegex(
                     FlagsmithCliAdapterError, "must be a JSON object"
                 ):
-                    parse_segment_response(make_response(malformed))
+                    parse_segment_response(
+                        json.dumps(
+                            {
+                                "name": SEGMENT_IDENTIFIER,
+                                "rules": malformed,
+                            }
+                        )
+                    )
 
     def test_malformed_root_rules_and_conditions_are_rejected(self):
         malformed_rules = [
@@ -103,7 +115,14 @@ class ParseSegmentResponseTests(unittest.TestCase):
         for rules in malformed_rules:
             with self.subTest(rules=rules):
                 with self.assertRaises(FlagsmithCliAdapterError):
-                    parse_segment_response(make_response(rules))
+                    parse_segment_response(
+                        json.dumps(
+                            {
+                                "name": SEGMENT_IDENTIFIER,
+                                "rules": rules,
+                            }
+                        )
+                    )
 
     def test_malformed_nested_rules_are_rejected(self):
         malformed_rules = [
@@ -138,23 +157,37 @@ class ParseSegmentResponseTests(unittest.TestCase):
 
 
 class GetSegmentResponseTests(unittest.TestCase):
-    def test_constructs_the_documented_read_only_command_arguments(self):
+    def test_constructs_documented_read_only_command_with_explicit_target_ids(self):
         root = make_rule(schema="root-schema")
         segment_output = make_response(root)
+
         completed = subprocess.CompletedProcess(
-            args=[], returncode=0, stdout=segment_output, stderr=""
+            args=[],
+            returncode=0,
+            stdout=segment_output,
+            stderr="",
         )
 
         with patch(
-            "flagsmith_cli_adapter.subprocess.run", return_value=completed
+            "flagsmith_cli_adapter.subprocess.run",
+            return_value=completed,
         ) as run:
-            parsed = get_segment_response(SEGMENT_IDENTIFIER)
+            parsed = get_segment_response(
+                SEGMENT_IDENTIFIER,
+                ORGANISATION_ID,
+                PROJECT_ID,
+            )
 
         self.assertEqual(parsed.rules, root)
+
         self.assertEqual(
             run.call_args.args[0],
             [
                 "flagsmith",
+                "--organisation",
+                ORGANISATION_ID,
+                "--project",
+                PROJECT_ID,
                 "segment",
                 "get",
                 SEGMENT_IDENTIFIER,
@@ -162,22 +195,55 @@ class GetSegmentResponseTests(unittest.TestCase):
                 "--no-input",
             ],
         )
+
         self.assertEqual(run.call_args.kwargs["timeout"], 10)
+        self.assertTrue(run.call_args.kwargs["capture_output"])
+        self.assertTrue(run.call_args.kwargs["text"])
+        self.assertFalse(run.call_args.kwargs["check"])
         self.assertNotIn("shell", run.call_args.kwargs)
+
+    def test_rejects_blank_target_identifiers_before_invoking_cli(self):
+        invalid_arguments = [
+            ("", ORGANISATION_ID, PROJECT_ID),
+            (" ", ORGANISATION_ID, PROJECT_ID),
+            (SEGMENT_IDENTIFIER, "", PROJECT_ID),
+            (SEGMENT_IDENTIFIER, " ", PROJECT_ID),
+            (SEGMENT_IDENTIFIER, ORGANISATION_ID, ""),
+            (SEGMENT_IDENTIFIER, ORGANISATION_ID, " "),
+        ]
+
+        with patch("flagsmith_cli_adapter.subprocess.run") as run:
+            for arguments in invalid_arguments:
+                with self.subTest(arguments=arguments):
+                    with self.assertRaisesRegex(ValueError, "non-empty"):
+                        get_segment_response(*arguments)
+
+        run.assert_not_called()
 
     def test_rejects_a_response_for_a_different_segment_name(self):
         response = json.loads(make_response(make_rule()))
         response["name"] = "another-segment"
+
         completed = subprocess.CompletedProcess(
-            args=[], returncode=0, stdout=json.dumps(response), stderr=""
+            args=[],
+            returncode=0,
+            stdout=json.dumps(response),
+            stderr="",
         )
 
-        with patch("flagsmith_cli_adapter.subprocess.run", return_value=completed):
+        with patch(
+            "flagsmith_cli_adapter.subprocess.run",
+            return_value=completed,
+        ):
             with self.assertRaisesRegex(
                 FlagsmithCliAdapterError,
                 "did not match the requested segment",
             ):
-                get_segment_response(SEGMENT_IDENTIFIER)
+                get_segment_response(
+                    SEGMENT_IDENTIFIER,
+                    ORGANISATION_ID,
+                    PROJECT_ID,
+                )
 
     def test_reports_missing_cli_without_exposing_process_output(self):
         with patch(
@@ -187,7 +253,11 @@ class GetSegmentResponseTests(unittest.TestCase):
             with self.assertRaisesRegex(
                 FlagsmithCliAdapterError, "executable was not found"
             ):
-                get_segment_response(SEGMENT_IDENTIFIER)
+                get_segment_response(
+                    SEGMENT_IDENTIFIER,
+                    ORGANISATION_ID,
+                    PROJECT_ID,
+                )
 
     def test_reports_timeout_without_exposing_process_output(self):
         timeout_error = subprocess.TimeoutExpired(
@@ -196,6 +266,7 @@ class GetSegmentResponseTests(unittest.TestCase):
             output="partial sensitive stdout",
             stderr="partial sensitive stderr",
         )
+
         with patch(
             "flagsmith_cli_adapter.subprocess.run",
             side_effect=timeout_error,
@@ -203,12 +274,19 @@ class GetSegmentResponseTests(unittest.TestCase):
             with self.assertRaisesRegex(
                 FlagsmithCliAdapterError, "timed out"
             ) as raised:
-                get_segment_response(SEGMENT_IDENTIFIER)
+                get_segment_response(
+                    SEGMENT_IDENTIFIER,
+                    ORGANISATION_ID,
+                    PROJECT_ID,
+                )
 
         self.assertIs(raised.exception.__cause__, timeout_error)
         self.assertIsNone(timeout_error.output)
         self.assertIsNone(timeout_error.stderr)
-        self.assertNotIn("partial sensitive", repr(raised.exception.__cause__))
+        self.assertNotIn(
+            "partial sensitive",
+            repr(raised.exception.__cause__),
+        )
 
     def test_reports_nonzero_exit_without_including_raw_output(self):
         completed = subprocess.CompletedProcess(
@@ -218,11 +296,18 @@ class GetSegmentResponseTests(unittest.TestCase):
             stderr="sensitive raw stderr",
         )
 
-        with patch("flagsmith_cli_adapter.subprocess.run", return_value=completed):
+        with patch(
+            "flagsmith_cli_adapter.subprocess.run",
+            return_value=completed,
+        ):
             with self.assertRaisesRegex(
                 FlagsmithCliAdapterError, "exit code 3"
             ) as raised:
-                get_segment_response(SEGMENT_IDENTIFIER)
+                get_segment_response(
+                    SEGMENT_IDENTIFIER,
+                    ORGANISATION_ID,
+                    PROJECT_ID,
+                )
 
         self.assertNotIn("sensitive raw", str(raised.exception))
 
@@ -252,11 +337,23 @@ class CompareSegmentRulesTests(unittest.TestCase):
         self.assertTrue(result["has_changes"])
         self.assertEqual(
             result["findings"]["removed_conditions"],
-            [{"property": "plan", "operator": "EQUAL", "value": "trial"}],
+            [
+                {
+                    "property": "plan",
+                    "operator": "EQUAL",
+                    "value": "trial",
+                }
+            ],
         )
         self.assertEqual(
             result["findings"]["added_conditions"],
-            [{"property": "plan", "operator": "EQUAL", "value": "paid"}],
+            [
+                {
+                    "property": "plan",
+                    "operator": "EQUAL",
+                    "value": "paid",
+                }
+            ],
         )
 
     def test_multiple_nested_rule_changes_are_reported_without_mutating_inputs(self):
@@ -274,6 +371,7 @@ class CompareSegmentRulesTests(unittest.TestCase):
             ],
             schema="root-v2",
         )
+
         original_before = copy.deepcopy(original)
         proposed_before = copy.deepcopy(proposed)
 
@@ -287,6 +385,7 @@ class CompareSegmentRulesTests(unittest.TestCase):
     def test_schema_inside_condition_values_is_not_removed(self):
         original = make_rule()
         proposed = make_rule()
+
         original["conditions"][0]["value"] = {"$schema": "condition-v1"}
         proposed["conditions"][0]["value"] = {"$schema": "condition-v2"}
 
@@ -296,7 +395,13 @@ class CompareSegmentRulesTests(unittest.TestCase):
 
     def test_verified_backup_preserves_complete_root_rule_including_schema(self):
         root = make_rule(
-            nested_rules=[make_rule("account_type", "startup", schema="nested-schema")],
+            nested_rules=[
+                make_rule(
+                    "account_type",
+                    "startup",
+                    schema="nested-schema",
+                )
+            ],
             schema="root-schema",
         )
 
@@ -308,7 +413,10 @@ class CompareSegmentRulesTests(unittest.TestCase):
         self.assertEqual(verified_path, backup_path)
         self.assertEqual(saved_rule, root)
         self.assertEqual(saved_rule["$schema"], "root-schema")
-        self.assertEqual(saved_rule["rules"][0]["$schema"], "nested-schema")
+        self.assertEqual(
+            saved_rule["rules"][0]["$schema"],
+            "nested-schema",
+        )
 
 
 if __name__ == "__main__":

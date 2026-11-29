@@ -109,15 +109,28 @@ def parse_segment_response(stdout: str | bytes) -> SegmentResponse:
 
 def get_segment_response(
     segment_identifier: str,
+    organisation_id: str,
+    project_id: str,
     timeout: float = 10,
 ) -> SegmentResponse:
-    """Run a read-only segment-get command using the authorized CLI context."""
+    """Read one segment using explicitly supplied organisation and project IDs."""
 
-    if not isinstance(segment_identifier, str) or not segment_identifier.strip():
-        raise ValueError("A non-empty segment identifier is required.")
+    required_inputs = (
+        ("segment identifier", segment_identifier),
+        ("organisation ID", organisation_id),
+        ("project ID", project_id),
+    )
+
+    for label, value in required_inputs:
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"A non-empty {label} is required.")
 
     arguments = [
         "flagsmith",
+        "--organisation",
+        organisation_id,
+        "--project",
+        project_id,
         "segment",
         "get",
         segment_identifier,

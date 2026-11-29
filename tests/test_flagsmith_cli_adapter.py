@@ -10,10 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 SCRIPTS_DIR = (
-    Path(__file__).resolve().parents[1]
-    / "skills"
-    / "segment-change-guard"
-    / "scripts"
+    Path(__file__).resolve().parents[1] / "skills" / "segment-change-guard" / "scripts"
 )
 sys.path.insert(0, str(SCRIPTS_DIR))
 
@@ -24,6 +21,9 @@ from flagsmith_cli_adapter import (
     parse_segment_response,
 )
 from rule_backup import create_verified_json_backup
+
+
+SEGMENT_IDENTIFIER = "scg-demo-trial-users"
 
 
 def make_rule(property_name="plan", value="trial", nested_rules=None, schema=None):
@@ -79,13 +79,17 @@ class ParseSegmentResponseTests(unittest.TestCase):
         self.assertEqual(len(parsed.rules["rules"]), 2)
 
     def test_missing_rules_property_is_not_treated_as_empty(self):
-        with self.assertRaisesRegex(FlagsmithCliAdapterError, "missing the rules property"):
+        with self.assertRaisesRegex(
+            FlagsmithCliAdapterError, "missing the rules property"
+        ):
             parse_segment_response('{"id": 12, "name": "scg-demo-trial-users"}')
 
     def test_non_object_rules_property_is_rejected(self):
         for malformed in ([], "not an object", None):
             with self.subTest(malformed=malformed):
-                with self.assertRaisesRegex(FlagsmithCliAdapterError, "must be a JSON object"):
+                with self.assertRaisesRegex(
+                    FlagsmithCliAdapterError, "must be a JSON object"
+                ):
                     parse_segment_response(make_response(malformed))
 
     def test_malformed_root_rules_and_conditions_are_rejected(self):
@@ -141,8 +145,10 @@ class GetSegmentResponseTests(unittest.TestCase):
             args=[], returncode=0, stdout=segment_output, stderr=""
         )
 
-        with patch("flagsmith_cli_adapter.subprocess.run", return_value=completed) as run:
-            parsed = get_segment_response("scg-demo-trial-users")
+        with patch(
+            "flagsmith_cli_adapter.subprocess.run", return_value=completed
+        ) as run:
+            parsed = get_segment_response(SEGMENT_IDENTIFIER)
 
         self.assertEqual(parsed.rules, root)
         self.assertEqual(
@@ -151,7 +157,7 @@ class GetSegmentResponseTests(unittest.TestCase):
                 "flagsmith",
                 "segment",
                 "get",
-                "scg-demo-trial-users",
+                SEGMENT_IDENTIFIER,
                 "--json",
                 "--no-input",
             ],
@@ -171,15 +177,17 @@ class GetSegmentResponseTests(unittest.TestCase):
                 FlagsmithCliAdapterError,
                 "did not match the requested segment",
             ):
-                get_segment_response("scg-demo-trial-users")
+                get_segment_response(SEGMENT_IDENTIFIER)
 
     def test_reports_missing_cli_without_exposing_process_output(self):
         with patch(
             "flagsmith_cli_adapter.subprocess.run",
             side_effect=FileNotFoundError("missing executable"),
         ):
-            with self.assertRaisesRegex(FlagsmithCliAdapterError, "executable was not found"):
-                get_segment_response("scg-demo-trial-users")
+            with self.assertRaisesRegex(
+                FlagsmithCliAdapterError, "executable was not found"
+            ):
+                get_segment_response(SEGMENT_IDENTIFIER)
 
     def test_reports_timeout_without_exposing_process_output(self):
         timeout_error = subprocess.TimeoutExpired(
@@ -195,7 +203,7 @@ class GetSegmentResponseTests(unittest.TestCase):
             with self.assertRaisesRegex(
                 FlagsmithCliAdapterError, "timed out"
             ) as raised:
-                get_segment_response("scg-demo-trial-users")
+                get_segment_response(SEGMENT_IDENTIFIER)
 
         self.assertIs(raised.exception.__cause__, timeout_error)
         self.assertIsNone(timeout_error.output)
@@ -211,8 +219,10 @@ class GetSegmentResponseTests(unittest.TestCase):
         )
 
         with patch("flagsmith_cli_adapter.subprocess.run", return_value=completed):
-            with self.assertRaisesRegex(FlagsmithCliAdapterError, "exit code 3") as raised:
-                get_segment_response("scg-demo-trial-users")
+            with self.assertRaisesRegex(
+                FlagsmithCliAdapterError, "exit code 3"
+            ) as raised:
+                get_segment_response(SEGMENT_IDENTIFIER)
 
         self.assertNotIn("sensitive raw", str(raised.exception))
 

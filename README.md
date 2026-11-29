@@ -133,7 +133,28 @@ The latest recorded test run completed successfully with **86 tests and 36 subte
 
 ## Token-efficient CLI response
 
-Flagsmith CLI v2.0.0 supports inherited `--jq` filtering. The adapter retains the segment ID, name, feature ID, and the complete root rules object; it does not prune rule data used for comparison or backups. The Skill uses progressive disclosure, keeping the core gates and workflow in `skills/segment-change-guard/SKILL.md` and detailed procedures in its `references/` directory.
+Segment Change Guard uses two techniques to reduce unnecessary context passed to the agent:
+
+**1. CLI output filtering**
+
+The Flagsmith CLI's `--jq` option filters the response to retain the segment ID, name, feature ID, and complete rules tree. This removes unrelated response data without discarding rule information needed for comparison or backup.
+
+**2. Progressive disclosure**
+
+The core instructions remain in `skills/segment-change-guard/SKILL.md`. Detailed backup, comparison, and future-operation procedures are kept in separate reference files and consulted when needed.
+
+### Sample token measurement
+
+During development, a sample CLI response was measured before and after filtering:
+
+| Measurement | Tokens |
+|---|---:|
+| Full JSON response | 111 |
+| Filtered JSON response | 67 |
+| Tokens saved | 44 |
+| Reduction | 39.64% |
+
+This is a measurement of one sample response, not a guaranteed reduction for every Flagsmith segment or an end-to-end measurement of the complete Agent Skill workflow. Actual savings depend on the response content.
 
 ## Testing and development notes
 

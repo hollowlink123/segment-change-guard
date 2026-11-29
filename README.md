@@ -6,6 +6,14 @@ It helps developers preserve existing rules, back them up, compare them with a p
 
 The project is designed around one principle: **reviewing and accepting a change must not automatically authorize a live update.**
 
+## Demo Video
+
+Watch the project demonstration:
+
+[▶ Watch Segment Change Guard Demo on YouTube](https://youtu.be/8oCCBdsg-R8)
+
+The demo covers the segment-rule review workflow, local comparison, validation, safety controls, and token-efficiency measurement.
+
 ## The problem
 
 A small change to a segment rule can affect how Flagsmith evaluates that segment. Reviewing only the final JSON can make it difficult to identify exactly what changed.

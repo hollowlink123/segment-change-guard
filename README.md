@@ -36,18 +36,16 @@ This project is an offline prototype. The canonical offline demo does not contac
 - No third-party Python dependencies required for the offline demo or test suite
 - Windows, macOS, or Linux with a terminal
 
-## Project structure
+  ## Repository Structure
 
+```
 segment-change-guard/
-│
 ├── README.md
 ├── .gitignore
-│
 ├── examples/
 │   └── segment-12/
 │       ├── original-rules.json
 │       └── proposed-rules.json
-│
 ├── skills/
 │   └── segment-change-guard/
 │       ├── SKILL.md
@@ -56,12 +54,12 @@ segment-change-guard/
 │           ├── flagsmith_cli_adapter.py
 │           ├── rule_backup.py
 │           └── rule_compare.py
-│
 └── tests/
     ├── test_demo_segment_change_guard.py
     ├── test_flagsmith_cli_adapter.py
     ├── test_rule_backup.py
     └── test_rule_compare.py
+```              
 
 The canonical Agent Skill and scripts are under `skills/segment-change-guard/`.
 

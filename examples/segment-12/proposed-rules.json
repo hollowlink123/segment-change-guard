@@ -1,0 +1,15 @@
+{
+  "type": "ALL",
+  "conditions": [
+    {
+      "property": "plan",
+      "operator": "EQUAL",
+      "value": "trial"
+    },
+    {
+      "property": "account_type",
+      "operator": "EQUAL",
+      "value": "startup"
+    }
+  ]
+}

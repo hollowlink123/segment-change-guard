@@ -1,0 +1,305 @@
+"""Tests for the mocked, read-only Flagsmith CLI adapter."""
+
+import copy
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+SCRIPTS_DIR = (
+    Path(__file__).resolve().parents[1]
+    / "skills"
+    / "segment-change-guard"
+    / "scripts"
+)
+sys.path.insert(0, str(SCRIPTS_DIR))
+
+from flagsmith_cli_adapter import (
+    FlagsmithCliAdapterError,
+    compare_segment_rules,
+    get_segment_response,
+    parse_segment_response,
+)
+from rule_backup import create_verified_json_backup
+
+
+def make_rule(property_name="plan", value="trial", nested_rules=None, schema=None):
+    rule = {
+        "type": "ALL",
+        "conditions": [
+            {"property": property_name, "operator": "EQUAL", "value": value}
+        ],
+    }
+    if nested_rules is not None:
+        rule["rules"] = nested_rules
+    if schema is not None:
+        rule["$schema"] = schema
+    return rule
+
+
+def make_response(rule):
+    return json.dumps(
+        {
+            "id": 12,
+            "name": "scg-demo-trial-users",
+            "rules": rule,
+        }
+    )
+
+
+class ParseSegmentResponseTests(unittest.TestCase):
+    def test_parses_root_rule_metadata_and_preserves_schema_and_nested_rules(self):
+        nested = make_rule("account_type", "startup", schema="nested-schema")
+        root = make_rule(nested_rules=[nested], schema="root-schema")
+
+        parsed = parse_segment_response(make_response(root))
+
+        self.assertEqual(
+            parsed.metadata,
+            {"id": 12, "name": "scg-demo-trial-users"},
+        )
+        self.assertEqual(parsed.rules, root)
+        self.assertEqual(parsed.rules["$schema"], "root-schema")
+        self.assertEqual(parsed.rules["rules"][0]["$schema"], "nested-schema")
+
+    def test_parses_synthetic_all_root_with_multiple_nested_rules(self):
+        root = make_rule(
+            nested_rules=[
+                make_rule("plan", "trial"),
+                make_rule("account_type", "startup"),
+            ]
+        )
+
+        parsed = parse_segment_response(make_response(root))
+
+        self.assertEqual(parsed.rules, root)
+        self.assertEqual(len(parsed.rules["rules"]), 2)
+
+    def test_missing_rules_property_is_not_treated_as_empty(self):
+        with self.assertRaisesRegex(FlagsmithCliAdapterError, "missing the rules property"):
+            parse_segment_response('{"id": 12, "name": "scg-demo-trial-users"}')
+
+    def test_non_object_rules_property_is_rejected(self):
+        for malformed in ([], "not an object", None):
+            with self.subTest(malformed=malformed):
+                with self.assertRaisesRegex(FlagsmithCliAdapterError, "must be a JSON object"):
+                    parse_segment_response(make_response(malformed))
+
+    def test_malformed_root_rules_and_conditions_are_rejected(self):
+        malformed_rules = [
+            {"conditions": []},
+            {"type": "ALL"},
+            {"type": "ALL", "conditions": "not an array"},
+            {"type": "ALL", "conditions": ["not an object"]},
+        ]
+
+        for rules in malformed_rules:
+            with self.subTest(rules=rules):
+                with self.assertRaises(FlagsmithCliAdapterError):
+                    parse_segment_response(make_response(rules))
+
+    def test_malformed_nested_rules_are_rejected(self):
+        malformed_rules = [
+            make_rule(nested_rules="not an array"),
+            make_rule(nested_rules=[{"conditions": []}]),
+            make_rule(nested_rules=[{"type": "ALL", "conditions": "bad"}]),
+        ]
+
+        for rules in malformed_rules:
+            with self.subTest(rules=rules):
+                with self.assertRaisesRegex(FlagsmithCliAdapterError, "malformed"):
+                    parse_segment_response(make_response(rules))
+
+    def test_malformed_json_is_rejected(self):
+        with self.assertRaisesRegex(FlagsmithCliAdapterError, "invalid JSON"):
+            parse_segment_response('{"rules": {')
+
+    def test_duplicate_top_level_and_nested_json_keys_are_rejected(self):
+        duplicate_inputs = [
+            '{"rules": {"type":"ALL","conditions":[]}, "rules": {}}',
+            '{"rules": {"type":"ALL","conditions":[],"type":"ANY"}}',
+            '{"rules": {"type":"ALL","conditions":[{"property":"plan",'
+            '"property":"account_type","operator":"EQUAL","value":"trial"}]}}',
+            '{"rules": {"type":"ALL","conditions":[],"rules":[{"type":"ALL",'
+            '"conditions":[],"rules":[],"type":"ANY"}]}}',
+        ]
+
+        for raw_response in duplicate_inputs:
+            with self.subTest(raw_response=raw_response):
+                with self.assertRaisesRegex(FlagsmithCliAdapterError, "duplicate keys"):
+                    parse_segment_response(raw_response)
+
+
+class GetSegmentResponseTests(unittest.TestCase):
+    def test_constructs_the_documented_read_only_command_arguments(self):
+        root = make_rule(schema="root-schema")
+        segment_output = make_response(root)
+        completed = subprocess.CompletedProcess(
+            args=[], returncode=0, stdout=segment_output, stderr=""
+        )
+
+        with patch("flagsmith_cli_adapter.subprocess.run", return_value=completed) as run:
+            parsed = get_segment_response("scg-demo-trial-users")
+
+        self.assertEqual(parsed.rules, root)
+        self.assertEqual(
+            run.call_args.args[0],
+            [
+                "flagsmith",
+                "segment",
+                "get",
+                "scg-demo-trial-users",
+                "--json",
+                "--no-input",
+            ],
+        )
+        self.assertEqual(run.call_args.kwargs["timeout"], 10)
+        self.assertNotIn("shell", run.call_args.kwargs)
+
+    def test_rejects_a_response_for_a_different_segment_name(self):
+        response = json.loads(make_response(make_rule()))
+        response["name"] = "another-segment"
+        completed = subprocess.CompletedProcess(
+            args=[], returncode=0, stdout=json.dumps(response), stderr=""
+        )
+
+        with patch("flagsmith_cli_adapter.subprocess.run", return_value=completed):
+            with self.assertRaisesRegex(
+                FlagsmithCliAdapterError,
+                "did not match the requested segment",
+            ):
+                get_segment_response("scg-demo-trial-users")
+
+    def test_reports_missing_cli_without_exposing_process_output(self):
+        with patch(
+            "flagsmith_cli_adapter.subprocess.run",
+            side_effect=FileNotFoundError("missing executable"),
+        ):
+            with self.assertRaisesRegex(FlagsmithCliAdapterError, "executable was not found"):
+                get_segment_response("scg-demo-trial-users")
+
+    def test_reports_timeout_without_exposing_process_output(self):
+        timeout_error = subprocess.TimeoutExpired(
+            cmd="flagsmith",
+            timeout=10,
+            output="partial sensitive stdout",
+            stderr="partial sensitive stderr",
+        )
+        with patch(
+            "flagsmith_cli_adapter.subprocess.run",
+            side_effect=timeout_error,
+        ):
+            with self.assertRaisesRegex(
+                FlagsmithCliAdapterError, "timed out"
+            ) as raised:
+                get_segment_response("scg-demo-trial-users")
+
+        self.assertIs(raised.exception.__cause__, timeout_error)
+        self.assertIsNone(timeout_error.output)
+        self.assertIsNone(timeout_error.stderr)
+        self.assertNotIn("partial sensitive", repr(raised.exception.__cause__))
+
+    def test_reports_nonzero_exit_without_including_raw_output(self):
+        completed = subprocess.CompletedProcess(
+            args=[],
+            returncode=3,
+            stdout="sensitive raw stdout",
+            stderr="sensitive raw stderr",
+        )
+
+        with patch("flagsmith_cli_adapter.subprocess.run", return_value=completed):
+            with self.assertRaisesRegex(FlagsmithCliAdapterError, "exit code 3") as raised:
+                get_segment_response("scg-demo-trial-users")
+
+        self.assertNotIn("sensitive raw", str(raised.exception))
+
+
+class CompareSegmentRulesTests(unittest.TestCase):
+    def test_schema_is_ignored_on_root_and_nested_rule_objects(self):
+        original = make_rule(
+            nested_rules=[make_rule("account_type", "startup", schema="v1")],
+            schema="root-v1",
+        )
+        proposed = make_rule(
+            nested_rules=[make_rule("account_type", "startup", schema="v2")],
+            schema="root-v2",
+        )
+
+        result = compare_segment_rules(original, proposed)
+
+        self.assertFalse(result["has_changes"])
+        self.assertEqual(result["findings"]["changed_fields"], {})
+
+    def test_actual_condition_changes_are_still_detected(self):
+        original = make_rule(schema="schema-v1")
+        proposed = make_rule(value="paid", schema="schema-v2")
+
+        result = compare_segment_rules(original, proposed)
+
+        self.assertTrue(result["has_changes"])
+        self.assertEqual(
+            result["findings"]["removed_conditions"],
+            [{"property": "plan", "operator": "EQUAL", "value": "trial"}],
+        )
+        self.assertEqual(
+            result["findings"]["added_conditions"],
+            [{"property": "plan", "operator": "EQUAL", "value": "paid"}],
+        )
+
+    def test_multiple_nested_rule_changes_are_reported_without_mutating_inputs(self):
+        original = make_rule(
+            nested_rules=[
+                make_rule("plan", "trial", schema="nested-v1"),
+                make_rule("account_type", "startup", schema="nested-v1"),
+            ],
+            schema="root-v1",
+        )
+        proposed = make_rule(
+            nested_rules=[
+                make_rule("plan", "paid", schema="nested-v2"),
+                make_rule("account_type", "startup", schema="nested-v2"),
+            ],
+            schema="root-v2",
+        )
+        original_before = copy.deepcopy(original)
+        proposed_before = copy.deepcopy(proposed)
+
+        result = compare_segment_rules(original, proposed)
+
+        self.assertTrue(result["has_changes"])
+        self.assertIn("rules", result["findings"]["changed_fields"])
+        self.assertEqual(original, original_before)
+        self.assertEqual(proposed, proposed_before)
+
+    def test_schema_inside_condition_values_is_not_removed(self):
+        original = make_rule()
+        proposed = make_rule()
+        original["conditions"][0]["value"] = {"$schema": "condition-v1"}
+        proposed["conditions"][0]["value"] = {"$schema": "condition-v2"}
+
+        result = compare_segment_rules(original, proposed)
+
+        self.assertTrue(result["has_changes"])
+
+    def test_verified_backup_preserves_complete_root_rule_including_schema(self):
+        root = make_rule(
+            nested_rules=[make_rule("account_type", "startup", schema="nested-schema")],
+            schema="root-schema",
+        )
+
+        with tempfile.TemporaryDirectory() as directory:
+            backup_path = Path(directory) / "original-segment-rules.json"
+            verified_path = create_verified_json_backup(root, backup_path)
+            saved_rule = json.loads(verified_path.read_text(encoding="utf-8"))
+
+        self.assertEqual(verified_path, backup_path)
+        self.assertEqual(saved_rule, root)
+        self.assertEqual(saved_rule["$schema"], "root-schema")
+        self.assertEqual(saved_rule["rules"][0]["$schema"], "nested-schema")
+
+
+if __name__ == "__main__":
+    unittest.main()

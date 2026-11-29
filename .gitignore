@@ -1,0 +1,26 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local agent discovery copy
+.agents/
+
+# Flagsmith credentials and local configuration
+flagsmith.json
+rules.json
+.env
+.env.*
+!.env.example
+
+# Private and generated local data
+backups/
+proposals/
+
+# Operating system files
+.DS_Store
+Thumbs.db

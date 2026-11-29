@@ -1,0 +1,10 @@
+{
+  "type": "ALL",
+  "conditions": [
+    {
+      "property": "plan",
+      "operator": "EQUAL",
+      "value": "trial"
+    }
+  ]
+}

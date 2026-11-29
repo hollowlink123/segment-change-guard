@@ -4,7 +4,9 @@ from dataclasses import dataclass
 import copy
 import io
 import json
+import os
 import subprocess
+import tempfile
 from typing import Any
 
 from rule_compare import (
@@ -25,6 +27,30 @@ class SegmentResponse:
 
     metadata: dict[str, Any]
     rules: dict[str, Any]
+
+
+_SEGMENT_RESPONSE_JQ = "{id: .id, name: .name, feature: .feature, rules: .rules}"
+_CHILD_ENVIRONMENT_KEYS = (
+    "PATH",
+    "PATHEXT",
+    "SYSTEMROOT",
+    "WINDIR",
+)
+
+
+def _isolated_cli_environment(api_key: str, temporary_directory: str) -> dict[str, str]:
+    """Pass only process essentials and an explicit Admin API key to the CLI."""
+    environment = {
+        key: os.environ[key]
+        for key in _CHILD_ENVIRONMENT_KEYS
+        if key in os.environ
+    }
+
+    for key in ("APPDATA", "HOME", "LOCALAPPDATA", "TEMP", "TMP", "USERPROFILE"):
+        environment[key] = temporary_directory
+
+    environment["FLAGSMITH_API_KEY"] = api_key
+    return environment
 
 
 def validate_segment_rules(
@@ -111,19 +137,25 @@ def get_segment_response(
     segment_identifier: str,
     organisation_id: str,
     project_id: str,
+    *,
+    api_key: str,
     timeout: float = 10,
 ) -> SegmentResponse:
-    """Read one segment using explicitly supplied organisation and project IDs."""
+    """Read one segment with explicit scope and isolated API-key authentication."""
 
     required_inputs = (
         ("segment identifier", segment_identifier),
         ("organisation ID", organisation_id),
         ("project ID", project_id),
+        ("API key", api_key),
     )
 
     for label, value in required_inputs:
         if not isinstance(value, str) or not value.strip():
             raise ValueError(f"A non-empty {label} is required.")
+
+    if "\x00" in api_key:
+        raise ValueError("The API key cannot contain a null character.")
 
     arguments = [
         "flagsmith",
@@ -131,37 +163,52 @@ def get_segment_response(
         organisation_id,
         "--project",
         project_id,
+        "--config-path=",
         "segment",
         "get",
         segment_identifier,
+        "--jq",
+        _SEGMENT_RESPONSE_JQ,
         "--json",
         "--no-input",
     ]
 
     try:
-        result = subprocess.run(
-            arguments,
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=timeout,
+        temporary_directory = tempfile.TemporaryDirectory(
+            prefix="segment-change-guard-"
         )
-
-    except FileNotFoundError as error:
-        raise FlagsmithCliAdapterError(
-            "Flagsmith CLI executable was not found."
-        ) from error
-
-    except subprocess.TimeoutExpired as error:
-        error.output = None
-        error.stderr = None
-
-        raise FlagsmithCliAdapterError("Flagsmith segment get timed out.") from error
-
     except OSError as error:
         raise FlagsmithCliAdapterError(
-            "Could not start the Flagsmith CLI process."
+            "Could not create an isolated Flagsmith CLI workspace."
         ) from error
+
+    with temporary_directory as workdir:
+        try:
+            result = subprocess.run(
+                arguments,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=timeout,
+                cwd=workdir,
+                env=_isolated_cli_environment(api_key, workdir),
+            )
+
+        except FileNotFoundError as error:
+            raise FlagsmithCliAdapterError(
+                "Flagsmith CLI executable was not found."
+            ) from error
+
+        except subprocess.TimeoutExpired as error:
+            error.output = None
+            error.stderr = None
+
+            raise FlagsmithCliAdapterError("Flagsmith segment get timed out.") from error
+
+        except OSError as error:
+            raise FlagsmithCliAdapterError(
+                "Could not start the Flagsmith CLI process."
+            ) from error
 
     if result.returncode != 0:
         raise FlagsmithCliAdapterError(
@@ -212,8 +259,8 @@ def compare_segment_rules(
     )
 
     return {
-        "scope": "single_rule",
+        "scope": "root_rule_summary",
         "has_changes": findings["has_changes"],
-        "per_rule_findings_available": True,
+        "per_rule_findings_available": False,
         "findings": findings,
     }

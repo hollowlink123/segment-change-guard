@@ -2,6 +2,7 @@
 
 import copy
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -26,6 +27,7 @@ from rule_backup import create_verified_json_backup
 SEGMENT_IDENTIFIER = "scg-demo-trial-users"
 ORGANISATION_ID = "org-123"
 PROJECT_ID = "project-456"
+TEST_API_KEY = "test-key-not-a-secret"
 
 
 def make_rule(property_name="plan", value="trial", nested_rules=None, schema=None):
@@ -50,6 +52,7 @@ def make_response(rule):
         {
             "id": 12,
             "name": SEGMENT_IDENTIFIER,
+            "feature": 34,
             "rules": rule,
         }
     )
@@ -64,7 +67,7 @@ class ParseSegmentResponseTests(unittest.TestCase):
 
         self.assertEqual(
             parsed.metadata,
-            {"id": 12, "name": SEGMENT_IDENTIFIER},
+            {"id": 12, "name": SEGMENT_IDENTIFIER, "feature": 34},
         )
         self.assertEqual(parsed.rules, root)
         self.assertEqual(parsed.rules["$schema"], "root-schema")
@@ -168,17 +171,27 @@ class GetSegmentResponseTests(unittest.TestCase):
             stderr="",
         )
 
-        with patch(
-            "flagsmith_cli_adapter.subprocess.run",
-            return_value=completed,
-        ) as run:
-            parsed = get_segment_response(
-                SEGMENT_IDENTIFIER,
-                ORGANISATION_ID,
-                PROJECT_ID,
-            )
+        inherited_flagsmith_settings = {
+            "FLAGSMITH_ACCESS_TOKEN": "ambient-value-must-not-pass",
+            "FLAGSMITH_API_URL": "https://unexpected.example",
+            "FLAGSMITH_CONFIG_PATH": "unexpected-config.json",
+            "FLAGSMITH_PROJECT": "unexpected-project",
+        }
+        with patch.dict(os.environ, inherited_flagsmith_settings):
+            with patch(
+                "flagsmith_cli_adapter.subprocess.run",
+                return_value=completed,
+            ) as run:
+                parsed = get_segment_response(
+                    SEGMENT_IDENTIFIER,
+                    ORGANISATION_ID,
+                    PROJECT_ID,
+                    api_key=TEST_API_KEY,
+                )
 
         self.assertEqual(parsed.rules, root)
+        self.assertEqual(parsed.metadata["id"], 12)
+        self.assertEqual(parsed.metadata["feature"], 34)
 
         self.assertEqual(
             run.call_args.args[0],
@@ -188,13 +201,32 @@ class GetSegmentResponseTests(unittest.TestCase):
                 ORGANISATION_ID,
                 "--project",
                 PROJECT_ID,
+                "--config-path=",
                 "segment",
                 "get",
                 SEGMENT_IDENTIFIER,
+                "--jq",
+                "{id: .id, name: .name, feature: .feature, rules: .rules}",
                 "--json",
                 "--no-input",
             ],
         )
+
+        environment = run.call_args.kwargs["env"]
+        self.assertEqual(environment["FLAGSMITH_API_KEY"], TEST_API_KEY)
+        self.assertFalse(
+            any(
+                key.startswith("FLAGSMITH_")
+                for key in environment
+                if key != "FLAGSMITH_API_KEY"
+            )
+        )
+        self.assertNotIn(TEST_API_KEY, run.call_args.args[0])
+        workdir = Path(run.call_args.kwargs["cwd"])
+        self.assertNotEqual(workdir, Path.cwd())
+        self.assertFalse(workdir.exists())
+        for key in ("APPDATA", "HOME", "LOCALAPPDATA", "TEMP", "TMP", "USERPROFILE"):
+            self.assertEqual(environment[key], str(workdir))
 
         self.assertEqual(run.call_args.kwargs["timeout"], 10)
         self.assertTrue(run.call_args.kwargs["capture_output"])
@@ -202,21 +234,35 @@ class GetSegmentResponseTests(unittest.TestCase):
         self.assertFalse(run.call_args.kwargs["check"])
         self.assertNotIn("shell", run.call_args.kwargs)
 
-    def test_rejects_blank_target_identifiers_before_invoking_cli(self):
+    def test_rejects_blank_inputs_before_invoking_cli(self):
         invalid_arguments = [
-            ("", ORGANISATION_ID, PROJECT_ID),
-            (" ", ORGANISATION_ID, PROJECT_ID),
-            (SEGMENT_IDENTIFIER, "", PROJECT_ID),
-            (SEGMENT_IDENTIFIER, " ", PROJECT_ID),
-            (SEGMENT_IDENTIFIER, ORGANISATION_ID, ""),
-            (SEGMENT_IDENTIFIER, ORGANISATION_ID, " "),
+            ("", ORGANISATION_ID, PROJECT_ID, TEST_API_KEY),
+            (" ", ORGANISATION_ID, PROJECT_ID, TEST_API_KEY),
+            (SEGMENT_IDENTIFIER, "", PROJECT_ID, TEST_API_KEY),
+            (SEGMENT_IDENTIFIER, " ", PROJECT_ID, TEST_API_KEY),
+            (SEGMENT_IDENTIFIER, ORGANISATION_ID, "", TEST_API_KEY),
+            (SEGMENT_IDENTIFIER, ORGANISATION_ID, " ", TEST_API_KEY),
+            (SEGMENT_IDENTIFIER, ORGANISATION_ID, PROJECT_ID, ""),
+            (SEGMENT_IDENTIFIER, ORGANISATION_ID, PROJECT_ID, " "),
         ]
 
         with patch("flagsmith_cli_adapter.subprocess.run") as run:
             for arguments in invalid_arguments:
                 with self.subTest(arguments=arguments):
                     with self.assertRaisesRegex(ValueError, "non-empty"):
-                        get_segment_response(*arguments)
+                        get_segment_response(*arguments[:3], api_key=arguments[3])
+
+        run.assert_not_called()
+
+    def test_rejects_api_key_with_null_character_before_invoking_cli(self):
+        with patch("flagsmith_cli_adapter.subprocess.run") as run:
+            with self.assertRaisesRegex(ValueError, "null character"):
+                get_segment_response(
+                    SEGMENT_IDENTIFIER,
+                    ORGANISATION_ID,
+                    PROJECT_ID,
+                    api_key="invalid\x00key",
+                )
 
         run.assert_not_called()
 
@@ -243,6 +289,7 @@ class GetSegmentResponseTests(unittest.TestCase):
                     SEGMENT_IDENTIFIER,
                     ORGANISATION_ID,
                     PROJECT_ID,
+                    api_key=TEST_API_KEY,
                 )
 
     def test_reports_missing_cli_without_exposing_process_output(self):
@@ -257,14 +304,15 @@ class GetSegmentResponseTests(unittest.TestCase):
                     SEGMENT_IDENTIFIER,
                     ORGANISATION_ID,
                     PROJECT_ID,
+                    api_key=TEST_API_KEY,
                 )
 
     def test_reports_timeout_without_exposing_process_output(self):
         timeout_error = subprocess.TimeoutExpired(
             cmd="flagsmith",
             timeout=10,
-            output="partial sensitive stdout",
-            stderr="partial sensitive stderr",
+            output=f"{TEST_API_KEY} partial stdout",
+            stderr=f"{TEST_API_KEY} partial stderr",
         )
 
         with patch(
@@ -278,11 +326,13 @@ class GetSegmentResponseTests(unittest.TestCase):
                     SEGMENT_IDENTIFIER,
                     ORGANISATION_ID,
                     PROJECT_ID,
+                    api_key=TEST_API_KEY,
                 )
 
         self.assertIs(raised.exception.__cause__, timeout_error)
         self.assertIsNone(timeout_error.output)
         self.assertIsNone(timeout_error.stderr)
+        self.assertNotIn(TEST_API_KEY, repr(raised.exception))
         self.assertNotIn(
             "partial sensitive",
             repr(raised.exception.__cause__),
@@ -292,8 +342,8 @@ class GetSegmentResponseTests(unittest.TestCase):
         completed = subprocess.CompletedProcess(
             args=[],
             returncode=3,
-            stdout="sensitive raw stdout",
-            stderr="sensitive raw stderr",
+            stdout=f"{TEST_API_KEY} sensitive raw stdout",
+            stderr=f"{TEST_API_KEY} sensitive raw stderr",
         )
 
         with patch(
@@ -307,9 +357,11 @@ class GetSegmentResponseTests(unittest.TestCase):
                     SEGMENT_IDENTIFIER,
                     ORGANISATION_ID,
                     PROJECT_ID,
+                    api_key=TEST_API_KEY,
                 )
 
         self.assertNotIn("sensitive raw", str(raised.exception))
+        self.assertNotIn(TEST_API_KEY, str(raised.exception))
 
 
 class CompareSegmentRulesTests(unittest.TestCase):
@@ -378,6 +430,8 @@ class CompareSegmentRulesTests(unittest.TestCase):
         result = compare_segment_rules(original, proposed)
 
         self.assertTrue(result["has_changes"])
+        self.assertEqual(result["scope"], "root_rule_summary")
+        self.assertFalse(result["per_rule_findings_available"])
         self.assertIn("rules", result["findings"]["changed_fields"])
         self.assertEqual(original, original_before)
         self.assertEqual(proposed, proposed_before)

@@ -28,7 +28,7 @@ The review workflow:
 8. Present the findings for a human ACCEPT or REJECT decision.
 9. Stop before live updates or recovery.
 
-The complete Agent Skill review workflow, including the human decision step, was exercised during development.
+The offline Agent Skill review workflow, including the human decision step, was exercised during development.
 
 ## Features
 
@@ -51,6 +51,8 @@ The complete Agent Skill review workflow, including the human decision step, was
 - Parses segment JSON responses.
 - Checks basic rule structure.
 - Constructs read-only segment retrieval commands with explicit organisation and project IDs.
+- Requires a host-injected API key and isolates the CLI's configuration context.
+- Uses supported `--jq` output filtering while preserving the complete rule tree.
 - Handles malformed responses, process errors, and timeouts.
 
 **Human review**
@@ -72,6 +74,9 @@ segment-change-guard/
 ├── skills/
 │   └── segment-change-guard/
 │       ├── SKILL.md
+│       ├── references/
+│       │   ├── local-review.md
+│       │   └── future-write-protocol.md
 │       └── scripts/
 │           ├── demo_segment_change_guard.py
 │           ├── flagsmith_cli_adapter.py
@@ -124,52 +129,33 @@ Or, with pytest installed:
 python -m pytest -v
 ```
 
-The latest recorded test run completed successfully with **85 tests and 34 subtests**.
+The latest recorded test run completed successfully with **86 tests and 36 subtests**.
 
-## Token efficiency experiment
+## Token-efficient CLI response
 
-During development, I tested filtering Flagsmith JSON output using `--jq` to reduce the amount of response data passed into the review workflow.
-
-For the response used in the experiment:
-
-| Measurement | Full JSON | Filtered JSON |
-|---|---:|---:|
-| Tokens | 111 | 67 |
-
-This saved **44 tokens**, a **39.64% reduction**. The selected fields were retained in the filtered response.
-
-The Agent Skill itself was also measured using `tiktoken` with the `o200k_base` encoding:
-
-| Measurement | Result |
-|---|---:|
-| File | `skills/segment-change-guard/SKILL.md` |
-| Characters | 32,905 |
-| Tokens | 6,237 |
-
-These are two separate measurements: one measures response filtering, and the other measures the size of the Skill instructions.
+Flagsmith CLI v2.0.0 supports inherited `--jq` filtering. The adapter retains the segment ID, name, feature ID, and the complete root rules object; it does not prune rule data used for comparison or backups. The Skill uses progressive disclosure, keeping the core gates and workflow in `skills/segment-change-guard/SKILL.md` and detailed procedures in its `references/` directory.
 
 ## Testing and development notes
 
 The following work was completed during development:
 
-- Exercised the complete Agent Skill review workflow.
+- Exercised the offline Agent Skill review workflow.
 - Tested the human ACCEPT/REJECT decision.
-- Successfully tested a manual read-only Flagsmith CLI retrieval separately.
-- Tested JSON output and `--jq` filtering.
-- Measured token usage with `tiktoken`.
+- Verified the installed CLI's embedded version metadata and checked v2.0.0 source/documentation for `--jq`, authentication precedence, and config-path behavior.
 - Tested local backup creation and verification.
 - Tested rule comparison and the offline demonstration.
 - Tested the adapter using mocked subprocess calls.
 
-The historical manual CLI retrieval is separate from the current automated adapter tests. The current adapter tests are mocked and do not contact Flagsmith. The updated adapter's explicit organisation/project argument handling has not been independently verified against a live service.
+The adapter tests are mocked and do not contact Flagsmith. The adapter's CLI command, API-key environment, and configuration isolation have not been tested against a live service.
 
 ## Safety and limitations
 
 This project is a review prototype, not an enabled live-update integration.
 
 - The offline demonstration uses local fixtures only.
+- The read-only adapter targets the default Flagsmith API URL; custom/self-hosted instances are not supported.
 - Local validation checks JSON compatibility and basic structure; it does not establish complete Flagsmith schema validation.
-- The current operational policy blocks live CLI/API invocation until the CLI's authentication and configuration behavior is established as safe.
+- The adapter is designed to isolate explicit API-key authentication and CLI configuration context. This behavior has been tested with mocked subprocess calls, not against a live Flagsmith service. Live reads still require explicit user authorization and trusted host-side secret injection.
 - The comparison does not establish actual user counts, identities, membership changes, environment-specific effects, or Production impact.
 - ACCEPT is a review decision, not authorization to write to Flagsmith.
 - Live updates and recovery remain disabled because server-enforced conditional update protection has not been verified.
